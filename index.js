@@ -1,6 +1,7 @@
 require("dotenv").config();
 
 const express = require("express");
+const cors = require("cors");
 const morgan = require("morgan");
 const autenticacionRoutes = require("./routes/AutenticacionRoute");
 const usuarioRoutes = require("./routes/UsuarioRoute");
@@ -18,7 +19,11 @@ const manejarErrores = require("./middlewares/manejarErrores");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+const ORIGEN_FRONTEND =
+  process.env.FRONTEND_ORIGIN?.trim() ||
+  "https://escala-fly-frontend-production.up.railway.app";
 
+app.use(cors({ origin: ORIGEN_FRONTEND }));
 app.use(express.json());
 app.use(morgan("dev"));
 
