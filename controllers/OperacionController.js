@@ -98,6 +98,15 @@ const bloquearOperacionPropia = async (tx, req, { conOrden = false } = {}) => {
   return operacion;
 };
 
+/**
+ * El trabajo real empezó si hay algún vuelo real o si la orden está en ejecución sin
+ * vuelos: en ese caso el piloto usó "Iniciar trabajo". Una simulación no lo puede cerrar.
+ */
+const tieneTrabajoReal = async (tx, orden) => {
+  const vuelos = await tx.operacion.findMany({ where: { ordenId: orden.id }, select: { modo: true } });
+  return vuelos.some(({ modo }) => modo === "REAL") || (orden.estado === "EN_EJECUCION" && !vuelos.length);
+};
+
 /** POST /api/ordenes/:id/operaciones — Body: { modo } */
 const iniciarOperacion = async (req, res) => {
   const { id: ordenId } = req.params;
@@ -125,6 +134,11 @@ const iniciarOperacion = async (req, res) => {
       if (!ESTADOS_PARA_INICIAR.includes(orden.estado)) {
         throw new ErrorOperacion(409, `La orden está ${orden.estado.toLowerCase()} y no se puede iniciar`, {
           codigo: "ESTADO_ORDEN"
+        });
+      }
+      if (modo === "SIMULACION" && await tieneTrabajoReal(tx, orden)) {
+        throw new ErrorOperacion(409, "El trabajo real de la orden ya empezó y no se puede simular", {
+          codigo: "TRABAJO_REAL_INICIADO"
         });
       }
 

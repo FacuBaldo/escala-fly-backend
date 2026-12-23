@@ -19,11 +19,17 @@ const responderOperacionEnCurso = (res) => res.status(409).json({
   codigo: "OPERACION_EN_CURSO"
 });
 
-// Última operación de la orden: indica si se está volando y si fue real o simulada
-const INCLUIR_ULTIMA_OPERACION = {
-  operaciones: { select: { id: true, modo: true, estado: true }, orderBy: { iniciadaEn: "desc" }, take: 1 }
+// Vuelos de la orden: `ultimaOperacion` indica si se está volando y si fue real o simulada;
+// `tieneVueloReal`, si alguno fue real aunque no sea el último (en ese caso no se puede simular)
+const INCLUIR_VUELOS = {
+  operaciones: { select: { id: true, modo: true, estado: true }, orderBy: { iniciadaEn: "desc" }, take: 1 },
+  _count: { select: { operaciones: { where: { modo: "REAL" } } } }
 };
-const conUltimaOperacion = ({ operaciones, ...orden }) => ({ ...orden, ultimaOperacion: operaciones[0] ?? null });
+const conVuelos = ({ operaciones, _count, ...orden }) => ({
+  ...orden,
+  ultimaOperacion: operaciones[0] ?? null,
+  tieneVueloReal: _count.operaciones > 0
+});
 const pilotoValido = (id, empresaId) => esTextoNoVacio(id)
   ? prisma.usuario.findFirst({ where: { id, empresaId, rol: "PILOTO" }, select: { id: true } })
   : Promise.resolve(null);
@@ -497,7 +503,7 @@ const getOrdenes = async (req, res) => {
       skip: search.trim() ? 0 : (Number(page) - 1) * Number(limit),
       take: Number(limit) + 1,
       include: {
-        ...INCLUIR_ULTIMA_OPERACION,
+        ...INCLUIR_VUELOS,
         empresa: { select: { id: true, nombre: true } },
         piloto: { select: { id: true, nombre: true, apellido: true } },
         cliente: { select: { id: true, nombre: true, apellido: true } },
@@ -537,7 +543,7 @@ const getOrdenes = async (req, res) => {
       }
     });
 
-    return res.json({ data: ordenes.slice(0, Number(limit)).map(conUltimaOperacion), pagination: { page: Number(page), hasNextPage: ordenes.length > Number(limit) } });
+    return res.json({ data: ordenes.slice(0, Number(limit)).map(conVuelos), pagination: { page: Number(page), hasNextPage: ordenes.length > Number(limit) } });
   } catch (error) {
     console.error("Error al obtener órdenes:", error);
     return res.status(500).json({ message: "No se pudieron cargar las órdenes de trabajo" });
@@ -555,7 +561,7 @@ const getOrdenById = async (req, res) => {
     const orden = await prisma.ordenTrabajo.findUnique({
       where: { id },
       include: {
-        ...INCLUIR_ULTIMA_OPERACION,
+        ...INCLUIR_VUELOS,
         piloto: { select: { id: true, nombre: true, apellido: true } },
         cliente: { select: { id: true, nombre: true, apellido: true } },
         lote: {
@@ -603,7 +609,7 @@ const getOrdenById = async (req, res) => {
       return res.status(404).json({ message: "La orden de trabajo no existe" });
     }
 
-    return res.json(conUltimaOperacion(orden));
+    return res.json(conVuelos(orden));
   } catch (error) {
     console.error("Error al obtener orden por ID:", error);
     return res.status(500).json({ message: "No se pudo cargar la orden de trabajo" });
