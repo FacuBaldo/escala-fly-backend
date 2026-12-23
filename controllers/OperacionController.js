@@ -3,6 +3,7 @@ const prisma = require("../configs/prisma");
 const { puedeVerOrden } = require("../utils/autorizacion");
 const { normalizarTanda, parsearHora } = require("../utils/puntosOperacion");
 const { isUniqueConstraint } = require("../utils/validacion");
+const { calcularCobertura } = require("../services/operaciones/cobertura");
 const { calcularResumen } = require("../services/operaciones/resumen");
 
 /**
@@ -297,9 +298,45 @@ const finalizarOperacion = async (req, res) => {
   }
 };
 
+/** GET /api/operaciones/:id/cobertura */
+const getCobertura = async (req, res) => {
+  try {
+    const { id, orden } = await buscarOperacionVisible(req);
+    return res.json(await calcularCobertura(prisma, orden.loteId, [id]));
+  } catch (error) {
+    return responderError(res, error, "calcular la cobertura", "No se pudo calcular la cobertura");
+  }
+};
+
+/**
+ * GET /api/ordenes/:id/cobertura?modo=
+ * Suma las operaciones no canceladas de un mismo modo: un vuelo simulado no cuenta
+ * como avance del real. Sin `modo` se usa el de la última operación.
+ */
+const getCoberturaDeOrden = async (req, res) => {
+  try {
+    if (req.query.modo !== undefined && !MODOS.includes(req.query.modo)) {
+      return res.status(400).json({ message: `El modo debe ser uno de: ${MODOS.join(", ")}` });
+    }
+    const orden = await buscarOrdenVisible(req);
+    const operaciones = await prisma.operacion.findMany({
+      where: { ordenId: orden.id, estado: { not: "CANCELADA" } },
+      select: { id: true, modo: true },
+      orderBy: { iniciadaEn: "desc" }
+    });
+    const modo = req.query.modo ?? operaciones[0]?.modo ?? null;
+    const ids = operaciones.filter((operacion) => operacion.modo === modo).map((operacion) => operacion.id);
+    return res.json({ modo, operaciones: ids.length, ...await calcularCobertura(prisma, orden.loteId, ids) });
+  } catch (error) {
+    return responderError(res, error, "calcular la cobertura de la orden", "No se pudo calcular la cobertura");
+  }
+};
+
 module.exports = {
   agregarPuntos,
   finalizarOperacion,
+  getCobertura,
+  getCoberturaDeOrden,
   getOperacion,
   getOperacionesDeOrden,
   getPuntos,
