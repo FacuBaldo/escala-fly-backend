@@ -15,6 +15,7 @@ const obstaculoRoutes = require("./routes/ObstaculoRoute");
 const ordenTrabajoRoutes = require("./routes/OrdenTrabajoRoute");
 const catalogoRoutes = require("./routes/CatalogoRoute");
 const cargaRoutes = require("./routes/CargaRoute");
+const operacionRoutes = require("./routes/OperacionRoute");
 const manejarErrores = require("./middlewares/manejarErrores");
 
 const app = express();
@@ -39,6 +40,7 @@ app.use("/api", obstaculoRoutes);
 app.use("/api", ordenTrabajoRoutes);
 app.use("/api", catalogoRoutes);
 app.use("/api", cargaRoutes);
+app.use("/api", operacionRoutes);
 
 app.get("/", (req, res) => {
   res.json({
@@ -52,8 +54,11 @@ app.use((req, res) => {
 
 app.use(manejarErrores);
 
-app.listen(PORT, () => {
-  console.log(`Server running on http://localhost:${PORT}`);
-});
+// Las pruebas importan la app sin abrir el puerto
+if (require.main === module) {
+  app.listen(PORT, () => {
+    console.log(`Server running on http://localhost:${PORT}`);
+  });
+}
 
 module.exports = app;

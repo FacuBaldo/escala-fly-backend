@@ -274,6 +274,9 @@ const deleteUsuario = async (req, res) => {
     if (await prisma.ordenTrabajo.count({ where: { pilotoId: usuarioActual.id } })) {
       return res.status(409).json({ message: "El piloto tiene órdenes asignadas y no puede eliminarse" });
     }
+    if (await prisma.operacion.count({ where: { pilotoId: usuarioActual.id } })) {
+      return res.status(409).json({ message: "El piloto tiene vuelos registrados y no puede eliminarse" });
+    }
     if (await prisma.ordenTrabajo.count({ where: { clienteId: usuarioActual.id } })) {
       return res.status(409).json({ message: "El cliente tiene órdenes asignadas y no puede eliminarse" });
     }

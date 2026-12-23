@@ -30,11 +30,19 @@ const getWhereRecursoPorId = (req) => {
   };
 };
 
+/** El piloto y el cliente solo ven sus órdenes; el encargado, las de su empresa; el admin, todas. */
+const puedeVerOrden = (req, orden) => isAdmin(req) || (
+  orden.empresaId === req.auth.empresaId &&
+  (req.auth.rol !== ROLES.PILOTO || orden.pilotoId === req.auth.usuarioId) &&
+  (req.auth.rol !== ROLES.CLIENTE || orden.clienteId === req.auth.usuarioId)
+);
+
 module.exports = {
   ROLES,
   getEmpresaIdParaEscritura,
   getEmpresaIdParaLectura,
   getWhereEmpresa,
   getWhereRecursoPorId,
-  isAdmin
+  isAdmin,
+  puedeVerOrden
 };

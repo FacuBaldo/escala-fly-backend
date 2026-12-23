@@ -160,6 +160,7 @@ model Usuario {
   empresa    Empresa? @relation(fields: [empresaId], references: [id])
   ordenesAsignadas OrdenTrabajo[] @relation("PilotoOrden")
   ordenesCliente OrdenTrabajo[] @relation("ClienteOrden")
+  operaciones Operacion[]
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
 
@@ -231,6 +232,7 @@ model OrdenTrabajo {
   createdAt             DateTime        @default(now())
   updatedAt             DateTime        @updatedAt
   cargasProducto        CargaProducto[]
+  operaciones           Operacion[]
 
   @@index([empresaId])
   @@index([loteId])
@@ -321,4 +323,66 @@ model CargaProducto {
   @@unique([ordenId, numeroViaje, productoId])
   @@index([ordenId])
   @@index([productoId])
+}
+
+// De dónde salen los puntos de la operación (Sprint 5, HU-08). Los dos modos guardan
+// lo mismo y usan la misma API; el modo queda para distinguirlos en el historial.
+enum ModoOperacion {
+  REAL
+  SIMULACION
+}
+
+enum EstadoOperacion {
+  EN_CURSO
+  FINALIZADA
+  CANCELADA
+}
+
+// Un vuelo registrado de la orden. La orden puede tener varios (el trabajo se corta y
+// sigue otro día) pero solo uno EN_CURSO: lo garantiza un índice único parcial que está
+// en la migración, porque el esquema de Prisma no lo puede expresar.
+model Operacion {
+  id                    String           @id @default(uuid())
+  ordenId               String
+  orden                 OrdenTrabajo     @relation(fields: [ordenId], references: [id], onDelete: Cascade)
+  pilotoId              String
+  piloto                Usuario          @relation(fields: [pilotoId], references: [id], onDelete: Restrict)
+  modo                  ModoOperacion
+  estado                EstadoOperacion  @default(EN_CURSO)
+  // Copia de la orden al iniciar: si después se edita, este vuelo no cambia
+  anchoAplicacionMetros Float
+  iniciadaEn            DateTime         @default(now())
+  finalizadaEn          DateTime?
+  // Última vez que llegaron puntos, según el reloj del servidor
+  ultimaSenalEn         DateTime?
+  // Resumen que se guarda al finalizar (lo usa el historial)
+  hectareasAplicadas    Float?
+  porcentajeLote        Float?
+  distanciaMetros       Float?
+  duracionSegundos      Float?
+  puntos                PuntoOperacion[]
+  createdAt             DateTime         @default(now())
+  updatedAt             DateTime         @updatedAt
+
+  @@index([ordenId])
+  @@index([pilotoId])
+}
+
+model PuntoOperacion {
+  // Creciente por orden de llegada: es el cursor del monitoreo
+  id              BigInt                               @id @default(autoincrement())
+  operacionId     String
+  operacion       Operacion                            @relation(fields: [operacionId], references: [id], onDelete: Cascade)
+  // Hora en que se tomó el punto, no la de llegada
+  hora            DateTime
+  punto           Unsupported("geometry(Point, 4326)")
+  precisionMetros Float?
+  velocidadMs     Float?
+  // Vale desde este punto hasta el siguiente
+  aplicando       Boolean
+  recibidoEn      DateTime                             @default(now())
+
+  // Reenviar una tanda no duplica: el punto se identifica por su hora
+  @@unique([operacionId, hora])
+  @@index([operacionId, id])
 }

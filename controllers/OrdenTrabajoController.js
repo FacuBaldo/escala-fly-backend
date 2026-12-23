@@ -1,6 +1,6 @@
 const crypto = require("crypto");
 const prisma = require("../configs/prisma");
-const { isAdmin } = require("../utils/autorizacion");
+const { isAdmin, puedeVerOrden } = require("../utils/autorizacion");
 const { esTextoNoVacio, esTextoOpcional } = require("../utils/validacion");
 const { PATRONES_VALIDOS, RADIO_GIRO_POR_DEFECTO, generarPlanDeVuelo } = require("../services/planificador/index");
 const { CATALOGO_TIPO, CATALOGO_UNIDAD } = require("../utils/catalogos");
@@ -10,11 +10,20 @@ const { recalcularCargas } = require("../services/reparto/cargas");
 const ESTADOS_ORDEN = ["PENDIENTE", "PLANIFICADA", "EN_EJECUCION", "FINALIZADA", "CANCELADA"];
 // Una vez finalizada o cancelada, la orden queda cerrada
 const ESTADOS_CERRADOS = ["FINALIZADA", "CANCELADA"];
-const puedeVerOrden = (req, orden) => isAdmin(req) || (
-  orden.empresaId === req.auth.empresaId &&
-  (req.auth.rol !== "PILOTO" || orden.pilotoId === req.auth.usuarioId) &&
-  (req.auth.rol !== "CLIENTE" || orden.clienteId === req.auth.usuarioId)
-);
+
+// Con un vuelo en curso no se tocan la ruta, el piloto ni los datos de la orden
+const tieneOperacionEnCurso = async (ordenId) =>
+  await prisma.operacion.count({ where: { ordenId, estado: "EN_CURSO" } }) > 0;
+const responderOperacionEnCurso = (res) => res.status(409).json({
+  message: "La orden tiene una operación de vuelo en curso. Hay que finalizarla primero",
+  codigo: "OPERACION_EN_CURSO"
+});
+
+// Última operación de la orden: indica si se está volando y si fue real o simulada
+const INCLUIR_ULTIMA_OPERACION = {
+  operaciones: { select: { id: true, modo: true, estado: true }, orderBy: { iniciadaEn: "desc" }, take: 1 }
+};
+const conUltimaOperacion = ({ operaciones, ...orden }) => ({ ...orden, ultimaOperacion: operaciones[0] ?? null });
 const pilotoValido = (id, empresaId) => esTextoNoVacio(id)
   ? prisma.usuario.findFirst({ where: { id, empresaId, rol: "PILOTO" }, select: { id: true } })
   : Promise.resolve(null);
@@ -488,6 +497,7 @@ const getOrdenes = async (req, res) => {
       skip: search.trim() ? 0 : (Number(page) - 1) * Number(limit),
       take: Number(limit) + 1,
       include: {
+        ...INCLUIR_ULTIMA_OPERACION,
         empresa: { select: { id: true, nombre: true } },
         piloto: { select: { id: true, nombre: true, apellido: true } },
         cliente: { select: { id: true, nombre: true, apellido: true } },
@@ -527,7 +537,7 @@ const getOrdenes = async (req, res) => {
       }
     });
 
-    return res.json({ data: ordenes.slice(0, Number(limit)), pagination: { page: Number(page), hasNextPage: ordenes.length > Number(limit) } });
+    return res.json({ data: ordenes.slice(0, Number(limit)).map(conUltimaOperacion), pagination: { page: Number(page), hasNextPage: ordenes.length > Number(limit) } });
   } catch (error) {
     console.error("Error al obtener órdenes:", error);
     return res.status(500).json({ message: "No se pudieron cargar las órdenes de trabajo" });
@@ -545,6 +555,7 @@ const getOrdenById = async (req, res) => {
     const orden = await prisma.ordenTrabajo.findUnique({
       where: { id },
       include: {
+        ...INCLUIR_ULTIMA_OPERACION,
         piloto: { select: { id: true, nombre: true, apellido: true } },
         cliente: { select: { id: true, nombre: true, apellido: true } },
         lote: {
@@ -592,7 +603,7 @@ const getOrdenById = async (req, res) => {
       return res.status(404).json({ message: "La orden de trabajo no existe" });
     }
 
-    return res.json(orden);
+    return res.json(conUltimaOperacion(orden));
   } catch (error) {
     console.error("Error al obtener orden por ID:", error);
     return res.status(500).json({ message: "No se pudo cargar la orden de trabajo" });
@@ -870,6 +881,8 @@ const updateOrden = async (req, res) => {
       });
     }
 
+    if (await tieneOperacionEnCurso(id)) return responderOperacionEnCurso(res);
+
     const nuevoPilotoId = pilotoId === undefined ? ordenActual.pilotoId : normalizarPilotoOpcional(pilotoId);
     if (nuevoPilotoId !== null && !await pilotoValido(nuevoPilotoId, ordenActual.empresaId)) {
       return res.status(400).json({ message: "El piloto elegido no es un piloto de la empresa" });
@@ -1071,6 +1084,8 @@ const regenerarPlan = async (req, res) => {
       return res.status(404).json({ message: "La orden de trabajo no existe" });
     }
 
+    if (await tieneOperacionEnCurso(orden.id)) return responderOperacionEnCurso(res);
+
     const datosLote = await obtenerLoteConGeometriaYPistas(orden.loteId, orden.empresaId, isAdmin(req));
     if (datosLote.error) {
       return res.status(datosLote.status).json({ message: datosLote.error });
@@ -1144,6 +1159,7 @@ const asignarPilotoOrden = async (req, res) => {
     const orden = await prisma.ordenTrabajo.findUnique({ where: { id: req.params.id }, select: { id: true, empresaId: true } });
     if (!orden || (!isAdmin(req) && orden.empresaId !== req.auth.empresaId)) return res.status(404).json({ message: "La orden de trabajo no existe" });
     if (!await pilotoValido(req.body.pilotoId, orden.empresaId)) return res.status(400).json({ message: "Selecciona un piloto de la empresa" });
+    if (await tieneOperacionEnCurso(orden.id)) return responderOperacionEnCurso(res);
     const actualizada = await prisma.ordenTrabajo.update({ where: { id: orden.id }, data: { pilotoId: req.body.pilotoId }, select: { id: true, pilotoId: true, piloto: { select: { id: true, nombre: true, apellido: true } } } });
     return res.json(actualizada);
   } catch (error) {
@@ -1161,11 +1177,28 @@ const cambiarEstadoOrden = async (req, res) => {
       ? (orden.estado === "PLANIFICADA" && siguiente === "EN_EJECUCION") || (orden.estado === "EN_EJECUCION" && siguiente === "FINALIZADA")
       : siguiente === "CANCELADA" && !ESTADOS_CERRADOS.includes(orden.estado);
     if (!permitido) return res.status(409).json({ message: "No se permite ese cambio de estado" });
-    const resultado = await prisma.ordenTrabajo.updateMany({
-      where: { id: orden.id, estado: orden.estado, empresaId: orden.empresaId, ...(req.auth.rol === "PILOTO" ? { pilotoId: req.auth.usuarioId } : {}) },
-      data: { estado: siguiente }
+    if (siguiente === "FINALIZADA" && await tieneOperacionEnCurso(orden.id)) return responderOperacionEnCurso(res);
+    const actualizadas = await prisma.$transaction(async (tx) => {
+      const { count } = await tx.ordenTrabajo.updateMany({
+        where: {
+          id: orden.id,
+          estado: orden.estado,
+          empresaId: orden.empresaId,
+          ...(req.auth.rol === "PILOTO" ? { pilotoId: req.auth.usuarioId } : {}),
+          ...(siguiente === "FINALIZADA" ? { operaciones: { none: { estado: "EN_CURSO" } } } : {})
+        },
+        data: { estado: siguiente }
+      });
+      // Cancelar la orden corta también el vuelo que esté en curso
+      if (count && siguiente === "CANCELADA") {
+        await tx.operacion.updateMany({
+          where: { ordenId: orden.id, estado: "EN_CURSO" },
+          data: { estado: "CANCELADA", finalizadaEn: new Date() }
+        });
+      }
+      return count;
     });
-    if (!resultado.count) return res.status(409).json({ message: "La orden cambió. Actualiza el listado e intenta nuevamente" });
+    if (!actualizadas) return res.status(409).json({ message: "La orden cambió. Actualiza el listado e intenta nuevamente" });
     return res.json({ id: orden.id, estado: siguiente });
   } catch (error) {
     console.error("Error al cambiar el estado de la orden:", error);
@@ -1190,6 +1223,11 @@ const deleteOrden = async (req, res) => {
       return res.status(400).json({
         message: `No se puede eliminar una orden en estado ${orden.estado}`
       });
+    }
+
+    // Una orden cancelada puede tener vuelos registrados: se conservan para el historial
+    if (await prisma.operacion.count({ where: { ordenId: id } })) {
+      return res.status(409).json({ message: "La orden tiene vuelos registrados y no se puede eliminar" });
     }
 
     await prisma.ordenTrabajo.delete({
