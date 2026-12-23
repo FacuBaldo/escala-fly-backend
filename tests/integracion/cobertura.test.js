@@ -107,8 +107,9 @@ describe("cobertura de la aplicacion", { skip: omitir }, () => {
   test("la orden suma sus vuelos del mismo modo", async () => {
     const orden = await t.crearOrden();
     const mitad = PASADAS / 2;
-    await volarOperacion(orden.id, volar(TODAS.slice(0, mitad)), { completaOrden: false });
+    // La simulación va antes: con un vuelo real registrado ya no se puede simular
     await volarOperacion(orden.id, volar([9]), { modo: "SIMULACION", completaOrden: false });
+    await volarOperacion(orden.id, volar(TODAS.slice(0, mitad)), { completaOrden: false });
     const segunda = await volarOperacion(orden.id, volar(TODAS.slice(mitad - 1)), { completaOrden: false });
     cerca(segunda.cobertura.porcentajeLote, 60, 0.5, "segunda operación");
 

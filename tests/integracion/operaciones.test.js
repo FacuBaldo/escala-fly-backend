@@ -20,6 +20,8 @@ describe("operaciones de vuelo", { skip: omitir }, () => {
     assert.equal(status, 201);
     return { orden, operacion: body };
   };
+  const iniciarOtra = (ordenId, modo) => t.pedir(t.piloto, "POST", `/ordenes/${ordenId}/operaciones`, { modo });
+  const finalizar = (operacionId, cierre) => t.pedir(t.piloto, "POST", `/operaciones/${operacionId}/finalizar`, cierre);
   const estadoOrden = async (id) => (await t.pedir(t.encargado, "GET", `/ordenes/${id}`)).body;
 
   test("ejemplo de terminado de EF-77", async () => {
@@ -81,15 +83,57 @@ describe("operaciones de vuelo", { skip: omitir }, () => {
     assert.equal(cierre.body.estado, "FINALIZADA");
     assert.equal((await estadoOrden(orden.id)).estado, "EN_EJECUCION");
 
-    const segunda = await t.pedir(t.piloto, "POST", `/ordenes/${orden.id}/operaciones`, { modo: "SIMULACION" });
+    const segunda = await t.pedir(t.piloto, "POST", `/ordenes/${orden.id}/operaciones`, { modo: "REAL" });
     assert.equal(segunda.status, 201);
-    assert.deepEqual((await estadoOrden(orden.id)).ultimaOperacion, { id: segunda.body.id, modo: "SIMULACION", estado: "EN_CURSO" });
+    assert.deepEqual((await estadoOrden(orden.id)).ultimaOperacion, { id: segunda.body.id, modo: "REAL", estado: "EN_CURSO" });
 
     await t.pedir(t.piloto, "POST", `/operaciones/${segunda.body.id}/finalizar`);
     assert.equal((await estadoOrden(orden.id)).estado, "FINALIZADA");
     assert.equal((await t.pedir(t.piloto, "GET", `/ordenes/${orden.id}/operaciones`)).body.length, 2);
     const tercera = await t.pedir(t.piloto, "POST", `/ordenes/${orden.id}/operaciones`, { modo: "REAL" });
     assert.deepEqual([tercera.status, tercera.body.codigo], [409, "ESTADO_ORDEN"]);
+  });
+
+  test("no se puede simular si la orden ya tiene un vuelo real", async () => {
+    const { orden, operacion } = await iniciar("REAL");
+    // Con el vuelo en curso se sigue avisando eso, que es lo que permite retomarlo
+    const enCurso = await iniciarOtra(orden.id, "SIMULACION");
+    assert.deepEqual([enCurso.status, enCurso.body.codigo, enCurso.body.operacion.id], [409, "OPERACION_EN_CURSO", operacion.id]);
+
+    await finalizar(operacion.id, { completaOrden: false });
+    const { status, body } = await iniciarOtra(orden.id, "SIMULACION");
+    assert.deepEqual([status, body.codigo], [409, "TRABAJO_REAL_INICIADO"]);
+    const despues = await estadoOrden(orden.id);
+    assert.deepEqual([despues.estado, despues.tieneVueloReal, despues.ultimaOperacion.id], ["EN_EJECUCION", true, operacion.id]);
+    assert.equal((await iniciarOtra(orden.id, "REAL")).status, 201);
+  });
+
+  test("no se puede simular si el trabajo se inicio sin operaciones", async () => {
+    const orden = await t.crearOrden();
+    await t.pedir(t.piloto, "PATCH", `/ordenes/${orden.id}/estado`, { estado: "EN_EJECUCION" });
+    const { status, body } = await iniciarOtra(orden.id, "SIMULACION");
+    assert.deepEqual([status, body.codigo], [409, "TRABAJO_REAL_INICIADO"]);
+    const despues = await estadoOrden(orden.id);
+    assert.deepEqual([despues.estado, despues.tieneVueloReal, despues.ultimaOperacion], ["EN_EJECUCION", false, null]);
+    assert.equal((await iniciarOtra(orden.id, "REAL")).status, 201);
+  });
+
+  test("despues de una simulacion se puede simular otra vez o volar en real", async () => {
+    const { orden, operacion } = await iniciar("SIMULACION");
+    await finalizar(operacion.id, { completaOrden: false });
+    const segunda = await iniciarOtra(orden.id, "SIMULACION");
+    assert.equal(segunda.status, 201);
+    await finalizar(segunda.body.id, { completaOrden: false });
+    assert.equal((await estadoOrden(orden.id)).tieneVueloReal, false);
+
+    const real = await iniciarOtra(orden.id, "REAL");
+    assert.equal(real.status, 201);
+    await finalizar(real.body.id, { completaOrden: false });
+    // Las simulaciones anteriores no habilitan a simular de nuevo
+    assert.equal((await iniciarOtra(orden.id, "SIMULACION")).body.codigo, "TRABAJO_REAL_INICIADO");
+    const listado = (await t.pedir(t.piloto, "GET", "/ordenes?page=1&limit=100")).body.data;
+    assert.equal(listado.find(({ id }) => id === orden.id).tieneVueloReal, true);
+    assert.ok(listado.every((o) => typeof o.tieneVueloReal === "boolean" && !("_count" in o)));
   });
 
   test("finalizar dos veces no falla y una tanda tardia recalcula el resumen", async () => {
